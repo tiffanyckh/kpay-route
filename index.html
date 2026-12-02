@@ -41,13 +41,13 @@
 
     <div class="card">
       <h2>3. 排日子</h2>
+      <label>揀返工日子（撳一下揀／取消，可以唔連續）</label>
+      <div class="date-chips" id="dateChips"></div>
+      <div class="row gap" style="margin:6px 0 10px">
+        <input type="date" id="extraDate" style="flex:1;margin:0">
+        <button class="btn sm" id="btnAddDate">＋ 加呢日</button>
+      </div>
       <div class="grid2">
-        <label>分幾多日
-          <input type="number" id="numDays" min="1" max="14" value="1">
-        </label>
-        <label>由邊日開始
-          <input type="date" id="startDate">
-        </label>
         <label>交通
           <select id="mode">
             <option value="walk">行路</option>
@@ -61,7 +61,7 @@
       <label class="check"><input type="checkbox" id="balance" checked> 每日平均分配間數</label>
       <div id="dayRows"></div>
       <button class="btn primary big" id="btnPlan">AI 排路線</button>
-      <p class="muted small">排法：先避開未開門／已收工嘅鋪，就快收嘅鋪先去，再揀最近嘅下一間，最後調整次序減少走回頭路。</p>
+      <p class="muted small">排法：200 米內嘅鋪當同一區，盡量一日做晒一區；每日行一條最順路線，同幢／隔籬嘅鋪連住去，唔走回頭路。</p>
     </div>
   </section>
 

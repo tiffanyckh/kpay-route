@@ -636,26 +636,55 @@ function carryOver(){
 function draft(){
   if (S.draft && !MODE_GMAPS[S.draft.mode]) S.draft.mode = 'walk';
   if (S.plan && !MODE_GMAPS[S.plan.settings.mode]) S.plan.settings.mode = 'walk';
-  if (!S.draft) S.draft = { numDays: 1, startDate: todayStr(), mode: 'walk', dwell: CFG.DEFAULT_DWELL_MIN || 5, balance: true, rows: [] };
-  return S.draft;
+  if (!S.draft) S.draft = { mode: 'walk', dwell: CFG.DEFAULT_DWELL_MIN || 5, balance: true, rows: [] };
+  const D = S.draft;
+  // 舊版（連續日子）轉做逐日揀
+  if (D.startDate){ D.rows.forEach((r, i) => { if (!r.date) r.date = addDays(D.startDate, i); }); delete D.startDate; delete D.numDays; }
+  D.rows = D.rows.filter(r => r.date);
+  if (!D.rows.length) D.rows.push(newRow(nextWorkday(todayStr(), true)));
+  D.rows.sort((a, b) => a.date.localeCompare(b.date));
+  return D;
 }
-function syncDraftRows(){
+function nextWorkday(date, inclusive){
+  let d = inclusive ? date : addDays(date, 1);
+  while (isRestDay(d)) d = addDays(d, 1);
+  return d;
+}
+function newRow(date, like){
+  return { date, start: like ? like.start : '10:00', end: like ? like.end : '18:00', addr: '', loc: null };
+}
+function toggleDate(date){
   const D = draft();
-  D.numDays = Math.min(14, Math.max(1, +D.numDays || 1));
-  while (D.rows.length < D.numDays){
-    const prev = D.rows[D.rows.length - 1];
-    D.rows.push({ start: prev ? prev.start : '10:00', end: prev ? prev.end : '18:00', addr: '', loc: null });
+  const i = D.rows.findIndex(r => r.date === date);
+  if (i >= 0){
+    if (D.rows.length === 1){ toast('最少要揀一日'); return; }
+    const gone = D.rows.splice(i, 1)[0];
+    // 如果第一日被拎走，佢個出發地址交畀下一日
+    if (i === 0 && D.rows[0] && !D.rows[0].addr && gone.addr){ D.rows[0].addr = gone.addr; D.rows[0].loc = gone.loc; }
+  } else {
+    const prev = [...D.rows].reverse().find(r => r.date < date) || D.rows[0];
+    D.rows.push(newRow(date, prev));
   }
-  D.rows.length = D.numDays;
+  save(); renderSetup();
 }
 function renderSetup(){
-  const D = draft(); syncDraftRows();
-  $('#numDays').value = D.numDays; $('#startDate').value = D.startDate;
+  const D = draft();
+  const picked = new Set(D.rows.map(r => r.date));
+  const t0 = todayStr();
+  const chips = Array.from({ length: 21 }, (_, i) => addDays(t0, i));
+  D.rows.forEach(r => { if (!chips.includes(r.date)) chips.push(r.date); });
+  chips.sort();
+  $('#dateChips').innerHTML = chips.map(dt => {
+    const d = parseDate(dt), rest = isRestDay(dt);
+    return `<button class="chip ${picked.has(dt) ? 'on' : ''} ${rest ? 'rest' : ''}" data-date="${dt}" title="${esc(holidayOf(dt) || '')}">
+      <span class="wd">${dt === t0 ? '今日' : '星期' + WEEK[d.getDay()]}</span><span class="dm">${d.getMonth()+1}/${d.getDate()}</span>${holidayOf(dt) ? '<span class="hd">假</span>' : ''}</button>`;
+  }).join('');
   $('#mode').value = D.mode; $('#dwell').value = D.dwell; $('#balance').checked = D.balance;
   $('#dayRows').innerHTML = D.rows.map((r, i) => {
-    const date = addDays(D.startDate, i);
+    const date = r.date;
     return `<div class="day-row" data-i="${i}">
-      <div class="t">第 ${i+1} 日 · ${dateLabel(date)}${holidayOf(date) ? ` <span class="hol">${esc(holidayOf(date))}</span>` : (wdOf(date) === 0 ? ' <span class="hol">星期日</span>' : '')}</div>
+      <div class="row between"><div class="t">第 ${i+1} 日 · ${dateLabel(date)}${holidayOf(date) ? ` <span class="hol">${esc(holidayOf(date))}</span>` : (wdOf(date) === 0 ? ' <span class="hol">星期日</span>' : '')}</div>
+        <button class="iconbtn" data-act="rmdate" data-date="${date}" title="唔做呢日">✕</button></div>
       <div class="grid3">
         <label>開始<input type="time" data-f="start" value="${esc(r.start)}"></label>
         <label>收工<input type="time" data-f="end" value="${esc(r.end)}"></label>
@@ -664,7 +693,7 @@ function renderSetup(){
         <input type="text" data-f="addr" placeholder="${i ? '出發地址（留空 = 同上一日）' : '出發地址，例如 荔枝角站'}" value="${esc(r.addr)}">
         <button class="btn sm" data-act="gps" data-i="${i}" title="用我而家位置">📍</button>
       </div>
-      ${r.loc ? `<div class="geo-ok">✓ 已定位</div>` : (r.addr && r.tried ? `<div class="geo-bad">搵唔到呢個地址，試吓寫詳細啲</div>` : '')}
+      ${r.loc && r.addr ? `<div class="geo-ok">✓ 已定位</div>` : (r.addr && r.tried ? `<div class="geo-bad">搵唔到呢個地址，試吓寫詳細啲</div>` : '')}
     </div>`;
   }).join('');
   const all = allM(), looked = all.filter(m => m.lookedUp).length, geo = all.filter(hasGeo).length;
@@ -672,7 +701,13 @@ function renderSetup(){
     ? `共 ${all.length} 間：已查 ${looked}，地圖有位置 ${geo}`
     : '未有資料，請先上載 Excel。';
 }
-['numDays','startDate','mode','dwell','balance'].forEach(id => {
+$('#dateChips').addEventListener('click', e => { const b = e.target.closest('[data-date]'); if (b) toggleDate(b.dataset.date); });
+$('#btnAddDate').onclick = () => {
+  const v = $('#extraDate').value; if (!v){ toast('揀一個日子先'); return; }
+  if (draft().rows.some(r => r.date === v)){ toast('已經揀咗呢日'); return; }
+  toggleDate(v); $('#extraDate').value = '';
+};
+['mode','dwell','balance'].forEach(id => {
   $('#'+id).addEventListener('change', e => {
     const D = draft();
     D[id] = e.target.type === 'checkbox' ? e.target.checked : (e.target.type === 'number' ? +e.target.value : e.target.value);
@@ -688,7 +723,7 @@ $('#dayRows').addEventListener('change', e => {
 });
 
 $('#btnPlan').onclick = async () => {
-  const D = draft(); syncDraftRows();
+  const D = draft();
   const btn = $('#btnPlan'); btn.disabled = true; btn.textContent = '排緊…';
   try {
     if (!plannable().length && !allM().length){ toast('未有鋪，先上載 Excel'); return; }
@@ -709,7 +744,7 @@ $('#btnPlan').onclick = async () => {
     const old = S.plan;
     const keepDays = old ? old.days.filter(d => d.stops.some(mid => M(mid) && resOf(d, mid))) : [];
     const newDays = D.rows.map((r, i) => ({
-      date: addDays(D.startDate, i), startMin: parseHM(r.start), endMin: parseHM(r.end),
+      date: r.date, startMin: parseHM(r.start), endMin: parseHM(r.end),
       startText: r.useAddr, start: r.loc, stops: [], res: {}, closed: false }));
     // 同一日嘅已 tick 記錄要保留
     for (const nd of newDays){
@@ -991,6 +1026,7 @@ document.addEventListener('click', async e => {
     if (!await confirmBox('刪除？', `${m.name}（${m.mid}）同佢嘅記錄會刪走。`, '刪除')) return;
     deleteMids([mid]);
   }
+  else if (act === 'rmdate') toggleDate(b.dataset.date);
   else if (act === 'gps'){
     const i = +b.dataset.i;
     if (!navigator.geolocation){ toast('部機唔支援定位'); return; }

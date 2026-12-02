@@ -158,3 +158,12 @@ label.check input{width:auto;margin:0}
 .mv{width:30px;height:26px;border:1px solid var(--line);background:#fff;border-radius:6px;font-size:11px;color:var(--brand);cursor:pointer;padding:0}
 .mv:disabled{opacity:.3}
 .mv:active{background:var(--brand-2)}
+
+.date-chips{display:flex;gap:6px;overflow-x:auto;padding:6px 0 4px;-webkit-overflow-scrolling:touch}
+.chip{flex:none;display:flex;flex-direction:column;align-items:center;min-width:52px;padding:6px 4px;border:1px solid var(--line);border-radius:10px;background:#fff;cursor:pointer;position:relative;color:var(--ink)}
+.chip .wd{font-size:11px;color:var(--muted)}
+.chip .dm{font-size:15px;font-weight:700}
+.chip .hd{position:absolute;top:-6px;right:-4px;font-size:10px;background:var(--retry);color:#fff;border-radius:6px;padding:0 4px}
+.chip.rest .dm{color:var(--fail)}
+.chip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.chip.on .wd,.chip.on .dm{color:#fff}
