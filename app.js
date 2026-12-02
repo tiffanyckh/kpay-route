@@ -332,8 +332,7 @@ function hoursSrc(m){
 }
 // 規劃用：有真營業時間用真嘅，冇就用估計
 function windowsFor(m, date){
-  const k = knownWindows(m, date);
-  return k ? k : guessWindows(m, date);
+  return knownWindows(m, date);   // 估計時間只用嚟寫「今日注意」，唔再限制排路線
 }
 const fmtWins = w => w.length ? w.map(x => `${fmtMin(x[0])}–${fmtMin(x[1])}`).join(', ') : '休息';
 
@@ -404,54 +403,6 @@ function contiguous(route, cl){
   }
   return true;
 }
-function buildDay(cands, day, opts, cap){
-  const used = new Set(), route = [];
-  let pos = day.from, t = day.fromMin;
-  while (route.length < cap){
-    let best = null, bestScore = Infinity;
-    for (const m of cands){
-      if (used.has(m.mid)) continue;
-      if (m.status === 'retry' && m.lastTryDate === day.date) continue;
-      if (day.skip && day.skip.has(m.mid)) continue;
-      const tr = travelMin(pos, m, opts.mode);
-      const s = slotFor(m, day.date, t + tr, opts.dwell, day.endMin);
-      if (!s) continue;
-      let score = s.start - t;
-      const tries = notOpenTries(m);
-      if (tries.length >= 2) score += 30;   // 多次冇開：排後啲
-      for (const x of tries){                 // 避開上次冇開嘅同一個星期幾、差唔多時間
-        const d = new Date(x.at), tm = d.getHours()*60 + d.getMinutes();
-        if (d.getDay() === wdOf(day.date) && Math.abs(tm - s.start) <= 90) score += 40;
-      }
-      if (hoursSrc(m) === 'guess') score += 5;
-      const slack = s.close - (s.start + opts.dwell);
-      if (slack < 60) score -= 15;          // 就快收嘅鋪優先
-      if (slack < 30) score -= 15;
-      if (score < bestScore){ bestScore = score; best = { m, s }; }
-    }
-    if (!best) break;
-    used.add(best.m.mid); route.push(best.m.mid);
-    t = best.s.start + opts.dwell; pos = best.m;
-    // 同組（附近）嘅鋪即刻跟住去，就算超過每日平均數
-    const c = day.cl && day.cl.get(best.m.mid);
-    if (c){
-      for (;;){
-        let nb = null, nd = Infinity;
-        for (const m of cands){
-          if (used.has(m.mid) || day.cl.get(m.mid) !== c) continue;
-          if ((m.status === 'retry' && m.lastTryDate === day.date) || (day.skip && day.skip.has(m.mid))) continue;
-          const dd = distM(pos, m); if (dd < nd){ nd = dd; nb = m; }
-        }
-        if (!nb) break;
-        const s2 = slotFor(nb, day.date, t + travelMin(pos, nb, opts.mode), opts.dwell, day.endMin);
-        used.add(nb.mid);
-        if (!s2) continue;
-        route.push(nb.mid); t = s2.start + opts.dwell; pos = nb;
-      }
-    }
-  }
-  return route;
-}
 // 將一間鋪插入最慳時間嘅位置；冇位就放最尾
 function insertBest(route, mid, day, opts){
   let best = null;
@@ -465,37 +416,97 @@ function insertBest(route, mid, day, opts){
   route.forEach((x, k) => { const dd = distM(M(x), M(mid)); if (dd < nd){ nd = dd; near = k; } });
   const r = route.slice(); r.splice(near + 1, 0, mid); return r;
 }
-function improve(route, day, opts){
-  let best = route.slice(), bestSim = simulate(best, day, opts);
-  if (!bestSim.ok || best.length < 3) return best;
-  let improved = true, guard = 0;
-  while (improved && guard++ < 50){
-    improved = false;
-    for (let i = 0; i < best.length - 1; i++){
-      for (let j = i + 1; j < best.length; j++){
-        const cand = best.slice(0, i).concat(best.slice(i, j+1).reverse(), best.slice(j+1));
-        const sim = simulate(cand, day, opts);
-        if (sim.ok && sim.cost < bestSim.cost - 0.5 && contiguous(cand, day.cl)){ best = cand; bestSim = sim; improved = true; }
-      }
-    }
-    // 搬單一站去另一位置 (or-opt)
-    for (let i = 0; i < best.length; i++){
-      for (let j = 0; j < best.length; j++){
-        if (i === j) continue;
-        const cand = best.slice(); const [x] = cand.splice(i, 1); cand.splice(j, 0, x);
-        const sim = simulate(cand, day, opts);
-        if (sim.ok && sim.cost < bestSim.cost - 0.5 && contiguous(cand, day.cl)){ best = cand; bestSim = sim; improved = true; }
-      }
-    }
-  }
-  return best;
-}
-
 const isOpenTask = m => m && (m.status === 'pending' || m.status === 'retry');
 const resOf = (d, mid) => (d.res || (d.res = {}))[mid];
 function plannable(){ return allM().filter(m => (m.status === 'pending' || m.status === 'retry') && hasGeo(m)); }
 
-// 重新排：保留已 tick 嘅，未做嘅重新分配去今日（未收工）同之後嘅日子
+// ---- 排法：先畫一條全程最順路線，按次序切開日子；附近嘅鋪永遠連埋一齊 ----
+function optPath(start, ms){
+  const n = ms.length;
+  if (n < 2) return ms.slice();
+  const pts = [start, ...ms];
+  const D = pts.map(a => pts.map(b => distM(a, b)));
+  // 最近鄰居起步
+  const used = new Array(n + 1).fill(false); used[0] = true;
+  const r = [0];
+  for (let k = 0; k < n; k++){
+    const last = r[r.length - 1]; let bi = -1, bd = Infinity;
+    for (let i = 1; i <= n; i++) if (!used[i] && D[last][i] < bd){ bd = D[last][i]; bi = i; }
+    used[bi] = true; r.push(bi);
+  }
+  for (let round = 0; round < 8; round++){
+    let changed = false;
+    // 2-opt（起點固定，終點唔使返轉頭）
+    for (let guard = 0, imp = true; imp && guard < 60; guard++){
+      imp = false;
+      for (let i = 1; i < n; i++){
+        for (let j = i + 1; j <= n; j++){
+          const a = r[i-1], b = r[i], c = r[j], d = j < n ? r[j+1] : -1;
+          const before = D[a][b] + (d >= 0 ? D[c][d] : 0);
+          const after = D[a][c] + (d >= 0 ? D[b][d] : 0);
+          if (after < before - 0.5){
+            for (let x = i, y = j; x < y; x++, y--){ const t = r[x]; r[x] = r[y]; r[y] = t; }
+            imp = true; changed = true;
+          }
+        }
+      }
+    }
+    // or-opt：搬 1–3 間去更好嘅位置（用差額計，快好多）
+    const dd = (x, y) => (x < 0 || y < 0) ? 0 : D[x][y];
+    for (let L = 1; L <= 3; L++){
+      for (let i = 1; i + L - 1 <= n; i++){
+        const pIdx = r[i-1], qIdx = i + L <= n ? r[i+L] : -1;
+        const s0 = r[i], sL = r[i+L-1];
+        const gain = D[pIdx][s0] + dd(sL, qIdx) - dd(pIdx, qIdx);
+        let best = null;
+        for (let k = 0; k <= n; k++){            // 插喺 r[k] 後面（k 係原本位置，跳過段本身同佢前一格）
+          if (k >= i - 1 && k <= i + L - 1) continue;
+          const u = r[k], v = k + 1 <= n ? r[k+1] : -1;
+          for (const rev of [false, true]){
+            const a1 = rev ? sL : s0, b1 = rev ? s0 : sL;
+            const delta = D[u][a1] + dd(b1, v) - dd(u, v) - gain;
+            if (delta < -0.5 && (!best || delta < best.delta)) best = { k, rev, delta };
+          }
+        }
+        if (best){
+          const seg = r.splice(i, L); if (best.rev) seg.reverse();
+          const at = best.k < i ? best.k + 1 : best.k + 1 - L;
+          r.splice(at, 0, ...seg); changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return r.slice(1).map(i => ms[i - 1]);
+}
+// 將同一組（80 米內）嘅鋪連埋一齊，組入面再順路排
+function groupBlocks(order, cl){
+  const byC = new Map();
+  order.forEach(m => { const c = cl.get(m.mid) ?? ('x' + m.mid); if (!byC.has(c)) byC.set(c, []); byC.get(c).push(m); });
+  const out = [], seen = new Set();
+  for (const m of order){
+    const c = cl.get(m.mid) ?? ('x' + m.mid);
+    if (seen.has(c)) continue; seen.add(c);
+    out.push(byC.get(c));
+  }
+  return out;
+}
+const AREA_M = 200;
+function areasOf(list, T){
+  const id = new Map(); let n = 0;
+  for (const a of list){
+    if (id.has(a.mid)) continue;
+    const c = ++n, st = [a]; id.set(a.mid, c);
+    while (st.length){ const x = st.pop(); for (const b of list) if (!id.has(b.mid) && distM(x, b) <= T){ id.set(b.mid, c); st.push(b); } }
+  }
+  const g = new Map(); list.forEach(m => { const c = id.get(m.mid); if (!g.has(c)) g.set(c, []); g.get(c).push(m); });
+  return [...g.values()];
+}
+function pathEnd(from, fromMin, ms, opts){
+  let pos = from, t = fromMin;
+  for (const m of ms){ t += travelMin(pos, m, opts.mode) + opts.dwell; pos = m; }
+  return t;
+}
 function replan(){
   const P = S.plan; if (!P) return { placed:0, unplaced:0 };
   const opts = P.settings, today = todayStr(), now = nowMin();
@@ -531,6 +542,15 @@ function replan(){
     if (!lockedOf.has(d)) return;
     plans.push({ d, day: { date: d.date, from: d.planFrom || d.start, fromMin: d.planFromMin ?? d.startMin, endMin: d.endMin, skip: new Set(d.skip || []) }, route: lockedOf.get(d), locked: true });
   });
+  // 1) 將鋪分成「區」：200 米內連住嘅鋪當同一區，盡量一日做晒一區
+  // 2) 區嘅次序跟最順路線；3) 每日再排一次最順路，同幢／隔籬（80 米內）嘅連埋
+  let queue = [];
+  if (free.length && cands.length){
+    const areas = areasOf(cands, AREA_M);
+    const cent = areas.map((ar, i) => ({ mid: 'A' + i, i,
+      lat: ar.reduce((t, m) => t + m.lat, 0) / ar.length, lng: ar.reduce((t, m) => t + m.lng, 0) / ar.length }));
+    queue = optPath(free[0].start, cent).map(c => groupBlocks(optPath(free[0].start, areas[c.i]), cl));
+  }
   free.forEach((d, i) => {
     let from = d.start, fromMin = d.startMin;
     if (d.date === today){
@@ -539,36 +559,47 @@ function replan(){
       if (last) from = { lat: last.lat, lng: last.lng };
     }
     const day = { date: d.date, from, fromMin, endMin: d.endMin, skip: new Set(d.skip || []), cl };
-    const left = free.length - i;
-    const pins = pinOf.get(d) || [];
-    const cap = opts.balance ? Math.max(0, Math.ceil((cands.length + pins.length) / left) - pins.length) : Infinity;
-    let route = buildDay(cands, day, opts, cap);
-    for (const mid of pins) route = insertBest(route, mid, day, opts);
-    route = improve(route, day, opts);
-    plans.push({ d, day, route });
-    const used = new Set(route);
-    cands = cands.filter(m => !used.has(m.mid));
-  });
-  // 仲有排唔落嘅：試吓插入任何一日仲有時間嘅位置
-  if (cands.length){
-    const still = [];
-    for (const m of cands){
-      let best = null;
-      for (const pl of plans){
-        if (pl.locked) continue;
-        if (m.status === 'retry' && m.lastTryDate === pl.day.date) continue;
-        if (pl.day.skip.has(m.mid)) continue;
-        const base = simulate(pl.route, pl.day, opts); if (!base.ok) continue;
-        for (let k = 0; k <= pl.route.length; k++){
-          const r = pl.route.slice(); r.splice(k, 0, m.mid);
-          const sim = simulate(r, pl.day, opts);
-          if (sim.ok && (!best || sim.end - base.end < best.cost)) best = { pl, r, cost: sim.end - base.end };
-        }
+    const allowed = m => !day.skip.has(m.mid) && !(m.status === 'retry' && m.lastTryDate === d.date);
+    const pins = (pinOf.get(d) || []).map(M);
+    const left = free.length - i, last = left === 1;
+    const remaining = queue.reduce((n, ar) => n + ar.flat().length, 0) + pins.length;
+    const target = opts.balance ? Math.ceil(remaining / left) : Infinity;
+    const fits = list => pathEnd(from, fromMin, optPath(from, list), opts) <= d.endMin;
+    let take = pins.slice(); const deferred = [];
+    while (queue.length){
+      const ar = queue[0].map(bl => bl.filter(allowed)).filter(bl => bl.length);
+      const no = queue[0].flat().filter(m => !allowed(m));
+      const sz = ar.flat().length;
+      if (!sz){ queue.shift(); if (no.length) deferred.push([no]); continue; }
+      const timeOK = fits(take.concat(ar.flat()));
+      const balOK = take.length === 0 || take.length + sz <= target * 1.25 || last;
+      if (timeOK && balOK){ take = take.concat(ar.flat()); queue.shift(); if (no.length) deferred.push([no]); continue; }
+      if (take.length >= target * 0.75) break;
+      // 成區放唔落：由區嘅開頭攞，攞到時間或者數量夠為止，其餘留畀之後
+      const rest = [];
+      for (const bl of ar){
+        if (!rest.length && (take.length === 0 || (take.length + bl.length <= Math.max(target, 1) * 1.1 && fits(take.concat(bl))))) take = take.concat(bl);
+        else rest.push(bl);
       }
-      if (best) best.pl.route = best.r; else still.push(m);
+      queue.shift();
+      if (rest.length) queue.unshift(rest);
+      if (no.length) deferred.push([no]);
+      break;
     }
-    cands = still;
-  }
+    queue = deferred.concat(queue);
+    let route = groupBlocks(optPath(from, take), cl).flat();
+    const pinSet = new Set(pins.map(m => m.mid));
+    while (route.length && pathEnd(from, fromMin, route, opts) > d.endMin){
+      let k = route.length - 1; while (k >= 0 && pinSet.has(route[k].mid)) k--;
+      if (k < 0) break;
+      const c = cl.get(route[k].mid);
+      const back = route.filter(m => !pinSet.has(m.mid) && cl.get(m.mid) === c);
+      route = route.filter(m => !back.includes(m));
+      queue.unshift([back]);
+    }
+    plans.push({ d, day, route: route.map(m => m.mid) });
+  });
+  cands = queue.flat(2);
   let placed = 0;
   for (const pl of plans){
     pl.d.stops = pl.d.stops.concat(pl.route);
@@ -761,6 +792,9 @@ function dayNotes(d, todo){
   if (cnt['診所時間']) out.push(`<b>${cnt['診所時間']} 間診所</b>：` + (sat ? '星期六多數只開上晝。' : '1–3 點多數休息，星期日唔開。'));
   if (cnt['補習社時間']) out.push(`<b>${cnt['補習社時間']} 間補習社／教育中心</b>：` + (sat || rest ? '週末大約 10 點開。' : '平日下晝 2 點後先開。'));
   if (cnt['食肆時間']) out.push(`<b>${cnt['食肆時間']} 間食肆</b>：12–2 點午市最忙，老闆未必得閒。`);
+  const others = allM().filter(hasGeo);
+  const far = ms.filter(m => hasGeo(m) && !others.some(o => o.mid !== m.mid && distM(o, m) <= 1500));
+  if (far.length) out.push(`<b>${far.length} 間離其他鋪好遠</b>（${far.slice(0,3).map(m => esc(m.name)).join('、')}${far.length > 3 ? '…' : ''}），可能地址有錯，唔順路可以撳「下次再去」或者「改地址」。`);
   const tried = ms.filter(m => notOpenTries(m).length).length;
   if (tried) out.push(`<b>${tried} 間之前去過冇開</b>，今次已經避開上次個時段。`);
   return out;
