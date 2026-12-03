@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<meta name="robots" content="noindex">
+<title>今日拜訪清單</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E✅%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--ink:#1c2321;--muted:#66706d;--line:#e2e6e4;--brand:#0f766e;--brand2:#e6f3f1;--ok:#16a34a;--no:#dc2626;--retry:#d97706}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{font:15px/1.45 -apple-system,BlinkMacSystemFont,"PingFang HK","Noto Sans TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:700;background:var(--brand);color:#fff;padding:10px 14px 8px}
+header h1{margin:0;font-size:17px}
+.sub{font-size:13px;opacity:.9;margin-top:2px}
+.bar{height:6px;background:rgba(255,255,255,.25);border-radius:3px;margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:#fff;width:0;transition:width .3s}
+#map{height:42vh;min-height:260px;border-bottom:1px solid var(--line)}
+.tools{display:flex;gap:8px;flex-wrap:wrap;padding:10px 12px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:64px;z-index:600}
+.tools button,.tools select{font:inherit;font-size:14px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);min-height:40px}
+.tools .on{background:var(--brand);color:#fff;border-color:var(--brand)}
+main{max-width:760px;margin:0 auto;padding:10px 12px 80px}
+.stop{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:10px;overflow:hidden}
+.stop.flash{box-shadow:0 0 0 3px var(--brand)}
+.sh{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#fafbfb;border-bottom:1px solid var(--line)}
+.num{flex:none;width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:13px}
+.stop.done .num{background:var(--ok)}
+.sh .t{flex:1}
+.sh .b{font-weight:700}
+.sh .eta{font-size:12px;color:var(--muted)}
+.sh a{font-size:13px;color:var(--brand);text-decoration:none;font-weight:600;white-space:nowrap;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.leg{font-size:12px;color:var(--muted);margin:-4px 2px 8px;text-align:center}
+.shop{border-top:1px solid var(--line)}
+.shop:first-of-type{border-top:0}
+.row{display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;min-height:52px}
+.ck{flex:none;width:26px;height:26px;border:2px solid #b7c0bd;border-radius:7px;display:flex;align-items:center;justify-content:center;background:#fff;cursor:pointer;padding:0}
+.ck svg{width:16px;height:16px;opacity:0}
+.shop.ok .ck{background:var(--ok);border-color:var(--ok)}.shop.ok .ck svg{opacity:1}
+.shop.no .ck{background:var(--no);border-color:var(--no)}
+.shop.no .ck::after{content:"✕";color:#fff;font-weight:700;font-size:14px}
+.nm{flex:1;font-weight:600}
+.shop.ok .nm,.shop.no .nm{color:var(--muted);text-decoration:line-through}
+.tag{font-size:11px;font-weight:700;padding:2px 7px;border-radius:9px;white-space:nowrap}
+.tag.up{background:#eef2ff;color:#3730a3}.tag.retry{background:#fff4e0;color:#9a5b00}
+.tag.res{background:#fdeaea;color:#b91c1c}
+.chev{color:var(--muted);font-size:12px;transition:transform .2s}
+.shop.open .chev{transform:rotate(90deg)}
+.det{display:none;padding:0 12px 12px 48px;font-size:14px}
+.shop.open .det{display:block}
+.det dl{display:grid;grid-template-columns:5.5em 1fr;gap:3px 8px;margin:0 0 10px}
+.det dt{color:var(--muted)}
+.det dd{margin:0;word-break:break-word}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+.acts button,.acts a{font:inherit;font-size:13px;font-weight:600;padding:8px 12px;border-radius:9px;border:1px solid var(--line);background:#fff;color:var(--ink);text-decoration:none;min-height:38px;cursor:pointer}
+.acts .okb{background:var(--ok);border-color:var(--ok);color:#fff}
+.acts .nob{color:var(--no);border-color:#f3b4b4}
+.acts .sel{background:var(--no);color:#fff;border-color:var(--no)}
+.reasons{display:none;gap:6px;flex-wrap:wrap;margin-top:8px}
+.reasons.show{display:flex}
+.empty{text-align:center;color:var(--muted);padding:40px 16px}
+.pin{width:28px;height:28px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);background:var(--brand);color:#fff;font:700 12px/24px sans-serif;text-align:center}
+.pin.done{background:var(--ok)}.pin.part{background:var(--retry)}
+.pin.start{background:#111;border-radius:6px}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1c2321;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:1000;display:none}
+textarea{width:100%;min-height:200px;font:13px/1.4 monospace;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">今日拜訪清單</h1>
+  <div class="sub" id="sub">載入緊…</div>
+  <div class="bar"><i id="barFill"></i></div>
+</header>
+<div id="map"></div>
+<div class="tools">
+  <button data-f="all" class="on">全部</button>
+  <button data-f="todo">未做</button>
+  <button data-f="done">已做</button>
+  <button id="btnCopy">複製結果</button>
+</div>
+<main id="list"><div class="empty">載入緊清單…</div></main>
+<div class="toast" id="toast"></div>
+<script src="vendor/leaflet.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = m => `${String(Math.floor(m/60)).padStart(2,'0')}:${String(Math.round(m%60)).padStart(2,'0')}`;
+const REASONS = ['執咗','冇開','錯地址','拒絕','其他'];
+const CHECK = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function toast(t){ const e = $('#toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', 2000); }
+
+async function decode(h){
+  const b64 = h.replace(/-/g,'+').replace(/_/g,'/');
+  const bin = Uint8Array.from(atob(b64 + '==='.slice((b64.length + 3) % 4)), c => c.charCodeAt(0));
+  const ds = new DecompressionStream('deflate-raw');
+  const txt = await new Response(new Blob([bin]).stream().pipeThrough(ds)).text();
+  return JSON.parse(txt);
+}
+
+let D, KEY, st = {}, filter = 'all', map, layer;
+const load = () => { try { st = JSON.parse(localStorage.getItem(KEY)) || {}; } catch(e){ st = {}; } };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
+const shops = () => D.stops.flatMap(s => s.shops);
+
+function header(){
+  const all = shops(), ok = all.filter(x => st[x.mid] && st[x.mid].s === 'ok').length, no = all.filter(x => st[x.mid] && st[x.mid].s === 'no').length;
+  $('#sub').textContent = `已做 ${ok + no} / ${all.length}　✓ ${ok}　✕ ${no}　·　${D.sub || ''}`;
+  $('#barFill').style.width = (all.length ? (ok + no) / all.length * 100 : 0) + '%';
+}
+function stopState(s){
+  const n = s.shops.filter(x => st[x.mid]).length;
+  return n === s.shops.length ? 'done' : n ? 'part' : '';
+}
+function render(){
+  header();
+  const html = D.stops.map((s, i) => {
+    const list = s.shops.filter(x => filter === 'all' || (filter === 'done') === !!st[x.mid]);
+    if (!list.length) return '';
+    const gm = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=walking`;
+    return `${s.walk != null && i ? `<div class="leg">↓ 行 ${s.walk} 米</div>` : ''}
+    <section class="stop ${stopState(s)}" id="s${i}">
+      <div class="sh"><div class="num">${i + 1}</div>
+        <div class="t"><div class="b">${esc(s.bld)}</div><div class="eta">約 ${fmt(s.eta)} · ${s.shops.length} 間</div></div>
+        <a href="${gm}" target="_blank" rel="noopener">導航</a></div>
+      ${list.map(x => {
+        const r = st[x.mid];
+        return `<div class="shop ${r ? r.s : ''}" data-mid="${esc(x.mid)}">
+          <div class="row"><button class="ck" data-act="tick" aria-label="完成">${CHECK}</button>
+            <div class="nm">${esc(x.name)}</div>
+            ${x.retry ? '<span class="tag retry">再去</span>' : ''}${x.up ? '<span class="tag up">樓上</span>' : ''}${r && r.s === 'no' ? `<span class="tag res">${esc(r.r || '不成功')}</span>` : ''}
+            <span class="chev">▶</span></div>
+          <div class="det"><dl>
+            <dt>MID</dt><dd>${esc(x.mid)}</dd>
+            <dt>地址</dt><dd>${esc(x.addr)}</dd>
+            <dt>行業</dt><dd>${esc([x.ind, x.biz].filter(Boolean).join(' · '))}</dd>
+            <dt>位置</dt><dd>${esc(x.shop || '')}</dd>
+            ${x.retry ? '<dt>上次</dt><dd>冇開</dd>' : ''}
+            ${r ? `<dt>結果</dt><dd>${r.s === 'ok' ? '成功' : '不成功 · ' + esc(r.r || '')} · ${fmt(r.t)}</dd>` : ''}
+          </dl>
+          <div class="acts">
+            <button class="okb" data-act="ok">✓ 成功</button>
+            <button class="nob" data-act="no">✕ 不成功</button>
+            ${r ? '<button data-act="undo">撤回</button>' : ''}
+            <a href="${gm}" target="_blank" rel="noopener">導航</a>
+          </div>
+          <div class="reasons">${REASONS.map(t => `<button data-act="reason" data-r="${t}">${t}</button>`).join('')}</div>
+          </div></div>`;
+      }).join('')}
+    </section>`;
+  }).join('');
+  $('#list').innerHTML = html || '<div class="empty">冇嘢喺呢度</div>';
+  drawMap();
+}
+function setRes(mid, s, r){
+  const d = new Date();
+  if (s) st[mid] = { s, r: r || '', t: d.getHours() * 60 + d.getMinutes() }; else delete st[mid];
+  save(); render();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'), shop = e.target.closest('.shop');
+  if (!b){ if (shop && e.target.closest('.row')) shop.classList.toggle('open'); return; }
+  const mid = shop && shop.dataset.mid, a = b.dataset.act;
+  if (a === 'tick'){ setRes(mid, st[mid] ? null : 'ok'); if (st[mid]) toast('✓ 成功'); }
+  else if (a === 'ok'){ setRes(mid, 'ok'); toast('✓ 成功'); }
+  else if (a === 'no'){ shop.querySelector('.reasons').classList.toggle('show'); }
+  else if (a === 'reason'){ setRes(mid, 'no', b.dataset.r); toast('已記低：' + b.dataset.r); }
+  else if (a === 'undo'){ setRes(mid, null); }
+});
+document.querySelectorAll('.tools [data-f]').forEach(b => b.onclick = () => {
+  filter = b.dataset.f; document.querySelectorAll('.tools [data-f]').forEach(x => x.classList.toggle('on', x === b)); render();
+});
+$('#btnCopy').onclick = async () => {
+  const lines = shops().map(x => { const r = st[x.mid]; return `${x.mid}\t${x.name}\t${r ? (r.s === 'ok' ? '成功' : '不成功\t' + r.r) : '未做'}`; });
+  const txt = `${D.title}\n` + lines.join('\n');
+  try { await navigator.clipboard.writeText(txt); toast('已複製，可以貼去 WhatsApp / Excel'); }
+  catch(e){ const t = document.createElement('textarea'); t.value = txt; $('#list').prepend(t); t.select(); toast('長撳揀晒再複製'); }
+};
+
+function drawMap(){
+  if (!map){
+    map = L.map('map');
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+  }
+  layer.clearLayers();
+  const line = [];
+  if (D.start){ L.marker([D.start.lat, D.start.lng], { icon: L.divIcon({ className: '', html: '<div class="pin start">起</div>', iconSize: [28,28], iconAnchor: [14,14] }) }).addTo(layer); line.push([D.start.lat, D.start.lng]); }
+  D.stops.forEach((s, i) => {
+    line.push([s.lat, s.lng]);
+    const m = L.marker([s.lat, s.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${stopState(s)}">${i + 1}</div>`, iconSize: [28,28], iconAnchor: [14,14] }) }).addTo(layer);
+    m.bindTooltip(`${i + 1}. ${s.bld}（${s.shops.length}）`);
+    m.on('click', () => { const el = document.getElementById('s' + i); if (el){ el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); } });
+  });
+  L.polyline(line, { color: '#0f766e', weight: 3, opacity: .7, dashArray: '6 6' }).addTo(layer);
+  if (!drawMap.fit){ map.fitBounds(line, { padding: [20, 20] }); drawMap.fit = true; }
+}
+
+const fixTop = () => { $('.tools').style.top = $('header').offsetHeight + 'px'; };
+addEventListener('resize', fixTop);
+(async () => {
+  const h = location.hash.slice(1);
+  if (!h){ $('#list').innerHTML = '<div class="empty">呢個連結冇清單資料。請用 Claude 俾你嘅完整連結開。</div>'; $('#sub').textContent = ''; return; }
+  try { D = await decode(h.replace(/^d=/, '')); }
+  catch(e){ $('#list').innerHTML = '<div class="empty">連結唔完整，讀唔到清單。請重新複製成條連結。</div>'; $('#sub').textContent = ''; return; }
+  document.title = D.title; $('#title').textContent = D.title;
+  KEY = 'kpl.' + (D.id || D.title);
+  load(); render(); fixTop();
+})();
+}
+</script>
+</body>
+</html>
