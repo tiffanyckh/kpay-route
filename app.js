@@ -383,15 +383,41 @@ function simulate(route, day, opts){
   return { ok:true, stops, end: t, cost: t + pen };
 }
 // 附近嘅鋪（同一幢／隔籬）當一組，一次過去哂
-const GROUP_M = 80;
-function clusterOf(list){
-  const cid = new Map(); let n = 0;
-  const pts = list.filter(hasGeo);
-  for (const a of pts){
-    if (cid.has(a.mid)) continue;
-    const id = ++n; cid.set(a.mid, id);
-    for (const b of pts) if (!cid.has(b.mid) && distM(a, b) <= GROUP_M) cid.set(b.mid, id);
+// 80 米內，或者地址係同一幢大廈／商場（600 米內，防止地址落點有偏差），都當同一組
+const GROUP_M = 80, SAME_BLD_M = 600;
+const REGION_RE = /^(新界|九龍|香港|荃灣區|荃灣|葵涌|葵芳|葵興|大窩口|青衣|長沙灣|深水埗|荔枝角|美孚|馬灣)/;
+const BLD_RE = /([A-Z0-9\u4e00-\u9fff]{2,10}?(?:工業大廈|工業中心|工廠大廈|中心|大廈|廣場|商場|花園|大樓|新天地|匯|PLAZA|PLACE|TOWER|MEGA|MIDTOWN))/;
+const GENERIC_RE = /^(?:工業|工廠)?(?:中心|大廈|廣場|商場|花園|大樓|新邨|新村|新天地)/;
+function bldKey(addr){
+  let a = String(addr || '').replace(/\s+/g, '').toUpperCase().replace(/滙/g, '匯').replace(/厦/g, '廈').replace(/鋪/g, '舖');
+  a = a.replace(/^.*?(?:街|道|路|里|圍|坊|徑|段)\d+[A-Z]?(?:(?:至|及|-)\d+[A-Z]?)*號/, '');
+  for (let k = 0; k < 4; k++){
+    const b = a.replace(REGION_RE, '').replace(/^[\u4e00-\u9fff]{1,4}(?:街|道|路)(?=[\u4e00-\u9fffA-Z])/, '');
+    if (b === a || GENERIC_RE.test(b)) break;   // 「荃灣中心」唔好刪剩「中心」
+    a = b;
   }
+  const m = a.match(BLD_RE);
+  return m && m[1].length >= 3 && !GENERIC_RE.test(m[1]) ? m[1] : '';
+}
+const BK = new Map();
+const bkOf = addr => BK.has(addr) ? BK.get(addr) : (BK.set(addr, bldKey(addr)), BK.get(addr));
+function sameSpot(a, b){
+  const d = distM(a, b);
+  if (d <= GROUP_M) return true;
+  if (d > SAME_BLD_M) return false;
+  const ka = bkOf(a.address), kb = bkOf(b.address);
+  return !!ka && ka === kb;
+}
+function unionGroups(list, join){
+  const par = list.map((_, i) => i);
+  const f = i => par[i] === i ? i : (par[i] = f(par[i]));
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++)
+    if (f(i) !== f(j) && join(list[i], list[j])) par[f(i)] = f(j);
+  return list.map((_, i) => f(i));
+}
+function clusterOf(list){
+  const pts = list.filter(hasGeo), root = unionGroups(pts, sameSpot), cid = new Map();
+  pts.forEach((m, i) => cid.set(m.mid, root[i] + 1));
   return cid;
 }
 function contiguous(route, cl){
@@ -492,14 +518,10 @@ function groupBlocks(order, cl){
   return out;
 }
 const AREA_M = 200;
-function areasOf(list, T){
-  const id = new Map(); let n = 0;
-  for (const a of list){
-    if (id.has(a.mid)) continue;
-    const c = ++n, st = [a]; id.set(a.mid, c);
-    while (st.length){ const x = st.pop(); for (const b of list) if (!id.has(b.mid) && distM(x, b) <= T){ id.set(b.mid, c); st.push(b); } }
-  }
-  const g = new Map(); list.forEach(m => { const c = id.get(m.mid); if (!g.has(c)) g.set(c, []); g.get(c).push(m); });
+function areasOf(list, T, cl){
+  // 200 米內連住嘅鋪，或者同一組（同一幢）嘅鋪，一定同一區
+  const root = unionGroups(list, (a, b) => distM(a, b) <= T || (cl && cl.get(a.mid) === cl.get(b.mid)));
+  const g = new Map(); list.forEach((m, i) => { const c = root[i]; if (!g.has(c)) g.set(c, []); g.get(c).push(m); });
   return [...g.values()];
 }
 function pathEnd(from, fromMin, ms, opts){
@@ -546,7 +568,7 @@ function replan(){
   // 2) 區嘅次序跟最順路線；3) 每日再排一次最順路，同幢／隔籬（80 米內）嘅連埋
   let queue = [];
   if (free.length && cands.length){
-    const areas = areasOf(cands, AREA_M);
+    const areas = areasOf(cands, AREA_M, cl);
     const cent = areas.map((ar, i) => ({ mid: 'A' + i, i,
       lat: ar.reduce((t, m) => t + m.lat, 0) / ar.length, lng: ar.reduce((t, m) => t + m.lng, 0) / ar.length }));
     queue = optPath(free[0].start, cent).map(c => groupBlocks(optPath(free[0].start, areas[c.i]), cl));
@@ -1117,9 +1139,28 @@ $('#sumFilter').addEventListener('change', renderSummary);
 
 /* ---------- map ---------- */
 let mapObj = null, layerAll = null, layerRoute = null;
-function pinIcon(cls, label='', small=false){
-  return L.divIcon({ className: '', html: `<div class="pin ${cls} ${small ? 'small' : ''}">${label}</div>`,
+function pinIcon(cls, label='', small=false, count=1){
+  const wide = String(label).length > 2;
+  return L.divIcon({ className: '', html: `<div class="pin ${cls} ${small ? 'small' : ''} ${wide ? 'wide' : ''}">${label}${count > 1 ? `<span class="cnt">${count}</span>` : ''}</div>`,
     iconSize: small ? [18,18] : [26,26], iconAnchor: small ? [9,9] : [13,13], popupAnchor: [0, -10] });
+}
+// 同一位置（25 米內）嘅鋪疊埋做一粒，撳落去列晒出嚟
+const STACK_M = 25;
+function stackItems(items){
+  const groups = [];
+  for (const it of items){ const g = groups.find(g => distM(g[0].m, it.m) <= STACK_M); if (g) g.push(it); else groups.push([it]); }
+  return groups;
+}
+function stackPopup(g, one){
+  if (g.length === 1) return one(g[0]);
+  const k = bldKey(g[0].m.address);
+  return `<div class="stack"><div class="stackhead">${k ? esc(k) + ' · ' : ''}呢個位置有 ${g.length} 間</div>${g.map(one).join('<hr>')}</div>`;
+}
+function numLabel(ns){
+  ns = ns.slice().sort((a, b) => a - b);
+  if (ns.length === 1) return String(ns[0]);
+  const run = ns.every((n, i) => !i || n === ns[i - 1] + 1);
+  return run ? `${ns[0]}-${ns[ns.length - 1]}` : ns.slice(0, 2).join(',') + (ns.length > 2 ? '…' : '');
 }
 function addTargetDay(){
   const P = S.plan; if (!P) return null;
@@ -1168,9 +1209,11 @@ function renderMap(fit=false){
   const inRoute = new Set(day ? day.stops : []);
   const pts = [];
   if ($('#mapShowAll').checked || !day){
-    for (const m of allM()){
-      if (!hasGeo(m) || inRoute.has(m.mid)) continue;
-      L.marker([m.lat, m.lng], { icon: pinIcon(m.status, '', !!day) }).bindPopup(() => popupHtml(m, null, true)).addTo(layerAll);
+    const items = allM().filter(m => hasGeo(m) && !inRoute.has(m.mid)).map(m => ({ m }));
+    for (const g of stackItems(items)){
+      const m = g[0].m, open = g.find(x => x.m.status === 'pending' || x.m.status === 'retry');
+      L.marker([m.lat, m.lng], { icon: pinIcon((open ? open.m : m).status, '', !!day, g.length) })
+        .bindPopup(() => stackPopup(g, x => popupHtml(x.m, null, true)), { maxWidth: 300 }).addTo(layerAll);
       if (!day) pts.push([m.lat, m.lng]);
     }
   }
@@ -1179,16 +1222,17 @@ function renderMap(fit=false){
     const from = day.planFrom || day.start;
     if (from){ L.marker([from.lat, from.lng], { icon: pinIcon('start', '起') }).bindPopup(`出發：${esc(day.startText || '')}`).addTo(layerRoute); pts.push([from.lat, from.lng]); }
     const line = from ? [[from.lat, from.lng]] : [];
-    sch.done.map(M).filter(hasGeo).forEach(m => {
-      L.marker([m.lat, m.lng], { icon: pinIcon(m.status, m.status === 'success' ? '✓' : '✗') }).bindPopup(() => popupHtml(m, day.date)).addTo(layerRoute);
-      pts.push([m.lat, m.lng]);
-    });
+    const items = sch.done.map(M).filter(hasGeo).map(m => ({ m, done: true }));
     let i = 0;
-    sch.todo.map(M).filter(hasGeo).forEach(m => {
-      i++;
-      L.marker([m.lat, m.lng], { icon: pinIcon('route', i), zIndexOffset: 1000 }).bindPopup(() => popupHtml(m, day.date)).addTo(layerRoute);
-      line.push([m.lat, m.lng]); pts.push([m.lat, m.lng]);
-    });
+    sch.todo.map(M).filter(hasGeo).forEach(m => { i++; items.push({ m, n: i }); line.push([m.lat, m.lng]); });
+    for (const g of stackItems(items)){
+      const m = g[0].m, todo = g.filter(x => !x.done);
+      const icon = todo.length ? pinIcon('route', numLabel(todo.map(x => x.n)), false, g.length)
+        : pinIcon(m.status, m.status === 'success' ? '✓' : '✗', false, g.length);
+      L.marker([m.lat, m.lng], { icon, zIndexOffset: todo.length ? 1000 : 0 })
+        .bindPopup(() => stackPopup(g, x => (x.n ? `<div class="small muted">第 ${x.n} 站</div>` : '') + popupHtml(x.m, day.date)), { maxWidth: 300 }).addTo(layerRoute);
+      pts.push([m.lat, m.lng]);
+    }
     if (line.length > 1) L.polyline(line, { color: '#0f766e', weight: 3, opacity: .8, dashArray: '6 6' }).addTo(layerRoute);
   }
   if ((fit || !renderMap._fitted) && pts.length){ mapObj.fitBounds(pts, { padding: [30, 30], maxZoom: 17 }); renderMap._fitted = true; }

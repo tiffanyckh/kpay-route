@@ -167,3 +167,9 @@ label.check input{width:auto;margin:0}
 .chip.rest .dm{color:var(--fail)}
 .chip.on{background:var(--brand);border-color:var(--brand);color:#fff}
 .chip.on .wd,.chip.on .dm{color:#fff}
+.pin{position:relative}
+.pin.wide{width:auto;min-width:26px;padding:0 6px;border-radius:13px}
+.pin .cnt{position:absolute;top:-8px;right:-8px;min-width:16px;height:16px;padding:0 3px;border-radius:8px;background:#111;color:#fff;font-size:10px;line-height:16px;text-align:center;border:1px solid #fff}
+.stack{max-height:55vh;overflow:auto}
+.stack hr{border:0;border-top:1px solid #e5e7eb;margin:8px 0}
+.stackhead{font-weight:700;font-size:13px;margin-bottom:6px;color:#0f766e}
